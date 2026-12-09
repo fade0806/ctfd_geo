@@ -16,7 +16,19 @@ from sqlalchemy import true as sql_true
 from CTFd.exceptions.challenges import ChallengeCreateException
 
 from .decay import DECAY_FUNCTIONS, logarithmic
-from .logic import is_correct, parse_bool, parse_scoring_mode, point_in_polygon, haversine_meters
+from .logic import (
+    format_coordinate_submission,
+    is_correct,
+    normalize_polygon,
+    parse_bool,
+    parse_scoring_mode,
+    point_in_polygon,
+    haversine_meters,
+    submission_text,
+    validate_lat_lon,
+    validate_score,
+    validate_tolerance,
+)
 
 
 class GeoChallenge(Challenges):
@@ -92,8 +104,12 @@ class GeoChallenge(Challenges):
 
     def __init__(self, *args, **kwargs):
         kwargs.pop("geo_mode", None)
+        kwargs.pop("id", None)
+        kwargs["type"] = "geo"
         for key in list(kwargs):
-            if "leaflet" in key.lower() or "layer" in key.lower():
+            if not isinstance(key, str) or key.startswith("_") or not key.isidentifier():
+                kwargs.pop(key, None)
+            elif "leaflet" in key.lower() or "layer" in key.lower():
                 kwargs.pop(key, None)
 
         kwargs["allow_manual_coords"] = parse_bool(
@@ -109,40 +125,57 @@ class GeoChallenge(Challenges):
 
         if scoring_mode == "dynamic":
             parsed = {}
+            floors = {"initial": 0, "minimum": 0, "decay": 1}
             for name, raw in (("initial", initial), ("minimum", minimum), ("decay", decay)):
                 if raw in (None, ""):
                     raise ChallengeCreateException(f"Missing {name} value for challenge")
-                try:
-                    parsed[name] = int(float(raw))
-                except (ValueError, TypeError):
+                parsed[name] = validate_score(raw, minimum=floors[name])
+                if parsed[name] is None:
                     raise ChallengeCreateException(f"Invalid input for '{name}'")
+            if parsed["minimum"] > parsed["initial"]:
+                raise ChallengeCreateException("Minimum value cannot be greater than the initial value")
             kwargs["dynamic_initial"] = parsed["initial"]
             kwargs["dynamic_minimum"] = parsed["minimum"]
             kwargs["dynamic_decay"] = parsed["decay"]
             kwargs["dynamic_function"] = function if function in DECAY_FUNCTIONS else "logarithmic"
             kwargs["value"] = parsed["initial"]
         else:
+            if kwargs.get("value") not in (None, ""):
+                value = validate_score(kwargs.get("value"), minimum=0)
+                if value is None:
+                    raise ChallengeCreateException("Invalid input for 'value'")
+                kwargs["value"] = value
             for column, raw in (
                 ("dynamic_initial", initial),
                 ("dynamic_minimum", minimum),
                 ("dynamic_decay", decay),
             ):
                 if raw not in (None, ""):
-                    try:
-                        kwargs[column] = int(float(raw))
-                    except (ValueError, TypeError):
-                        pass
+                    parsed = validate_score(raw, minimum=0)
+                    if parsed is not None:
+                        kwargs[column] = parsed
             if function in DECAY_FUNCTIONS:
                 kwargs["dynamic_function"] = function
 
-        if kwargs.get("latitude") in (None, ""):
-            kwargs["latitude"] = 0
-        if kwargs.get("longitude") in (None, ""):
-            kwargs["longitude"] = 0
-        if kwargs.get("tolerance_radius") in (None, ""):
-            kwargs["tolerance_radius"] = 10
-        if not kwargs.get("polygon"):
-            kwargs["polygon"] = None
+        lat = 0 if kwargs.get("latitude") in (None, "") else kwargs.get("latitude")
+        lon = 0 if kwargs.get("longitude") in (None, "") else kwargs.get("longitude")
+        coords = validate_lat_lon(lat, lon)
+        if coords is None:
+            raise ChallengeCreateException("Invalid coordinates")
+        kwargs["latitude"], kwargs["longitude"] = coords
+
+        tolerance = kwargs.get("tolerance_radius")
+        if tolerance in (None, ""):
+            tolerance = 10
+        tolerance = validate_tolerance(tolerance)
+        if tolerance is None:
+            raise ChallengeCreateException("Invalid tolerance radius")
+        kwargs["tolerance_radius"] = tolerance
+
+        try:
+            kwargs["polygon"] = normalize_polygon(kwargs.get("polygon"))
+        except ValueError as exc:
+            raise ChallengeCreateException(str(exc))
 
         super().__init__(**kwargs)
 
@@ -173,13 +206,12 @@ class GeoChallengeType(BaseChallenge):
     def read(cls, challenge):
         data = super().read(challenge)
         data["tolerance_radius"] = float(challenge.tolerance_radius or 10)
-        # Never send the polygon geometry itself. It is the answer.
+        # Never send the polygon geometry or the target point. Those are the answer.
         data["polygon_mode"] = bool(challenge.polygon)
         data["allow_manual_coords"] = bool(challenge.allow_manual_coords)
-        data["scoring_mode"] = challenge.scoring_mode or "static"
-        data.pop("latitude", None)
-        data.pop("longitude", None)
-        data.pop("polygon", None)
+        data["scoring_mode"] = challenge.scoring_mode if challenge.scoring_mode in ("static", "dynamic") else "static"
+        for secret in ("latitude", "longitude", "polygon", "dynamic_initial", "dynamic_minimum", "dynamic_decay", "dynamic_function"):
+            data.pop(secret, None)
         if data["scoring_mode"] == "dynamic":
             data.update(
                 {
@@ -201,36 +233,34 @@ class GeoChallengeType(BaseChallenge):
 
     @classmethod
     def attempt(cls, challenge, request):
-        data = request.form or request.get_json()
+        data = request.form or request.get_json() or {}
+        if not isinstance(data, dict):
+            return ChallengeResponse(status="incorrect", message="Invalid coordinates submitted")
+
+        coords = validate_lat_lon(data.get("latitude"), data.get("longitude"))
+        if coords is None:
+            return ChallengeResponse(
+                status="incorrect",
+                message="Invalid coordinates submitted"
+            )
 
         try:
-            user_lat = float(data.get("latitude"))
-            user_lon = float(data.get("longitude"))
-        except (ValueError, TypeError):
-            return ChallengeResponse(
-                status="incorrect",
-                message="Invalid coordinates submitted"
+            solved = is_correct(
+                coords[0],
+                coords[1],
+                challenge.latitude,
+                challenge.longitude,
+                challenge.tolerance_radius or 0,
+                challenge.polygon,
             )
+        except Exception:
+            solved = False
 
-        if not (-90 <= user_lat <= 90) or not (-180 <= user_lon <= 180):
-            return ChallengeResponse(
-                status="incorrect",
-                message="Invalid coordinates submitted"
-            )
-
-        if is_correct(
-            user_lat,
-            user_lon,
-            challenge.latitude,
-            challenge.longitude,
-            challenge.tolerance_radius or 0,
-            challenge.polygon,
-        ):
+        if solved:
             return ChallengeResponse(
                 status="correct",
                 message="Correct! You found the location!"
             )
-
         return ChallengeResponse(
             status="incorrect",
             message="Incorrect location. Try again!"
@@ -238,31 +268,17 @@ class GeoChallengeType(BaseChallenge):
 
     @classmethod
     def format_submission(cls, submission_value):
-        try:
-            if submission_value.startswith("lat:") and ",lon:" in submission_value:
-                parts = submission_value.split(",lon:")
-                lat_part = parts[0].replace("lat:", "")
-                lon_part = parts[1]
-                try:
-                    lat = float(lat_part)
-                    lon = float(lon_part)
-                    return f"📍 Latitude: {lat:.6f}, Longitude: {lon:.6f}"
-                except ValueError:
-                    return f"📍 {submission_value}"
-            return f"📍 {submission_value}"
-        except Exception:
-            return submission_value
+        return format_coordinate_submission(submission_value)
 
     @classmethod
     def _coords_from_request(cls, request):
-        data = request.form or request.get_json()
-        try:
-            lat = float(data.get("latitude", 0))
-            lon = float(data.get("longitude", 0))
-        except (ValueError, TypeError):
-            lat = 0.0
-            lon = 0.0
-        return lat, lon
+        data = request.form or request.get_json() or {}
+        if not isinstance(data, dict):
+            return 0.0, 0.0
+        coords = validate_lat_lon(data.get("latitude"), data.get("longitude"))
+        if coords is None:
+            return 0.0, 0.0
+        return coords
 
     @classmethod
     def solve(cls, user, team, challenge, request):
@@ -272,7 +288,7 @@ class GeoChallengeType(BaseChallenge):
             team_id=team.id if team else None,
             challenge_id=challenge.id,
             ip=get_ip(request),
-            provided=f"lat:{lat},lon:{lon}"
+            provided=submission_text(lat, lon)
         )
         db.session.add(solve)
         db.session.commit()
@@ -287,7 +303,7 @@ class GeoChallengeType(BaseChallenge):
             team_id=team.id if team else None,
             challenge_id=challenge.id,
             ip=get_ip(request),
-            provided=f"lat:{lat},lon:{lon}"
+            provided=submission_text(lat, lon)
         )
         db.session.add(fail)
         db.session.commit()
@@ -300,12 +316,27 @@ class GeoChallengeType(BaseChallenge):
         return challenge
 
     @classmethod
+    def _assignable(cls, challenge):
+        names = {column.key for column in challenge.__mapper__.columns}
+        names.update({"initial", "minimum", "decay", "function"})
+        names.discard("id")
+        names.discard("type")
+        return names
+
+    @classmethod
     def update(cls, challenge, request):
-        data = dict(request.form or request.get_json() or {})
-        data.pop("geo_mode", None)
-        for key in list(data):
-            if "leaflet" in key.lower() or "layer" in key.lower():
-                data.pop(key, None)
+        raw = request.form or request.get_json() or {}
+        if not isinstance(raw, dict):
+            raise ChallengeCreateException("Invalid update")
+        data = {}
+        allowed = cls._assignable(challenge)
+        for key, value in raw.items():
+            if not isinstance(key, str) or key.startswith("_") or not key.isidentifier():
+                continue
+            if key in ("geo_mode",) or "leaflet" in key.lower() or "layer" in key.lower():
+                continue
+            if key in allowed:
+                data[key] = value
 
         if "allow_manual_coords" in data:
             data["allow_manual_coords"] = parse_bool(data["allow_manual_coords"], default=True)
@@ -314,23 +345,49 @@ class GeoChallengeType(BaseChallenge):
 
         scoring_mode = data.get("scoring_mode", challenge.scoring_mode or "static")
 
-        for attr in ("initial", "minimum", "decay", "value"):
-            if attr in data and data[attr] not in (None, ""):
-                try:
-                    data[attr] = float(data[attr])
-                except (ValueError, TypeError):
-                    raise ChallengeCreateException(f"Invalid input for '{attr}'")
+        if "latitude" in data or "longitude" in data:
+            lat = data.get("latitude", challenge.latitude)
+            lon = data.get("longitude", challenge.longitude)
+            coords = validate_lat_lon(lat, lon)
+            if coords is None:
+                raise ChallengeCreateException("Invalid coordinates")
+            data["latitude"], data["longitude"] = coords
+
+        if "tolerance_radius" in data and data["tolerance_radius"] not in (None, ""):
+            tolerance = validate_tolerance(data["tolerance_radius"])
+            if tolerance is None:
+                raise ChallengeCreateException("Invalid tolerance radius")
+            data["tolerance_radius"] = tolerance
+
+        if "polygon" in data:
+            try:
+                data["polygon"] = normalize_polygon(data.get("polygon"))
+            except ValueError as exc:
+                raise ChallengeCreateException(str(exc))
 
         if scoring_mode == "dynamic":
-            # The displayed current value is not editable. Recalculate after save.
             data.pop("value", None)
+            floors = {"initial": 0, "minimum": 0, "decay": 1}
+            parsed = {}
             for attr in ("initial", "minimum", "decay"):
-                if data.get(attr) in (None, ""):
-                    raise ChallengeCreateException(f"Missing {attr} value for challenge")
+                raw_value = data.get(attr)
+                if raw_value in (None, ""):
+                    raw_value = getattr(challenge, attr)
+                parsed[attr] = validate_score(raw_value, minimum=floors[attr])
+                if parsed[attr] is None:
+                    raise ChallengeCreateException(f"Invalid input for '{attr}'")
+                data[attr] = parsed[attr]
+            if parsed["minimum"] > parsed["initial"]:
+                raise ChallengeCreateException("Minimum value cannot be greater than the initial value")
             if data.get("function") not in DECAY_FUNCTIONS:
                 data["function"] = challenge.dynamic_function or "logarithmic"
         else:
-            if data.get("value") in (None, ""):
+            if "value" in data and data["value"] not in (None, ""):
+                value = validate_score(data["value"], minimum=0)
+                if value is None:
+                    raise ChallengeCreateException("Invalid input for 'value'")
+                data["value"] = value
+            elif "value" in data:
                 data.pop("value", None)
             data.pop("function", None)
 
@@ -353,17 +410,17 @@ def load(app):
     @app.route("/plugins/ctfd_geo/api/format-submission", methods=["POST"])
     @authed_only
     def format_geo_submission():
-        try:
-            from flask import request, jsonify
+        from flask import request, jsonify
 
-            data = request.get_json()
-            if not data or "submission" not in data:
-                return jsonify({"success": False, "error": "No submission provided"}), 400
-
-            formatted = GeoChallengeType.format_submission(data["submission"])
-            return jsonify({"success": True, "formatted": formatted})
-        except Exception as e:
-            return jsonify({"success": False, "error": str(e)}), 500
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or "submission" not in payload:
+            return jsonify({"success": False, "error": "No submission provided"}), 400
+        if not isinstance(payload["submission"], str) or len(payload["submission"]) > 80:
+            return jsonify({"success": False, "error": "Invalid submission"}), 400
+        return jsonify({
+            "success": True,
+            "formatted": GeoChallengeType.format_submission(payload["submission"]),
+        })
 
     register_plugin_stylesheet("/plugins/ctfd_geo/assets/leaflet/leaflet.css")
     register_plugin_script("/plugins/ctfd_geo/assets/leaflet/leaflet.js")
@@ -384,18 +441,24 @@ def load(app):
     def geo_link_script():
         return """
         document.addEventListener('DOMContentLoaded', function() {
+            var pattern = /^lat:(-?\\d+(?:\\.\\d+)?),lon:(-?\\d+(?:\\.\\d+)?)$/;
+
             function processElement(el) {
-                if (el.hasAttribute('data-processed')) return;
-                var text = el.innerText || '';
-                var match = text.match(/^lat:([\\-\\d.]+),lon:([\\-\\d.]+)$/);
-                if (match) {
-                    var lat = match[1];
-                    var lon = match[2];
-                    var url = 'https://www.openstreetmap.org/?mlat=' + lat + '&mlon=' + lon + '&zoom=15';
-                    var originalText = el.innerHTML;
-                    el.innerHTML = '<a href="' + url + '" target="_blank">' + originalText + '</a>';
-                    el.setAttribute('data-processed', 'true');
-                }
+                if (!el || el.nodeType !== 1 || el.hasAttribute('data-processed')) return;
+                var text = (el.textContent || '').trim();
+                var match = text.match(pattern);
+                if (!match) return;
+                var lat = Number(match[1]);
+                var lon = Number(match[2]);
+                if (!isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+                var link = document.createElement('a');
+                link.href = 'https://www.openstreetmap.org/?mlat=' + encodeURIComponent(lat) + '&mlon=' + encodeURIComponent(lon) + '&zoom=15';
+                link.target = '_blank';
+                link.rel = 'noopener noreferrer';
+                link.textContent = text;
+                el.textContent = '';
+                el.appendChild(link);
+                el.setAttribute('data-processed', 'true');
             }
 
             document.querySelectorAll('pre, td').forEach(processElement);
@@ -404,12 +467,8 @@ def load(app):
                 mutations.forEach(function(mutation) {
                     mutation.addedNodes.forEach(function(node) {
                         if (node.nodeType !== 1) return;
-                        if (node.matches && node.matches('pre, td')) {
-                            processElement(node);
-                        }
-                        if (node.querySelectorAll) {
-                            node.querySelectorAll('pre, td').forEach(processElement);
-                        }
+                        if (node.matches && node.matches('pre, td')) processElement(node);
+                        if (node.querySelectorAll) node.querySelectorAll('pre, td').forEach(processElement);
                     });
                 });
             });

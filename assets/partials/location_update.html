@@ -59,7 +59,7 @@
 </div>
 
 <!-- Polygon geometry (JSON array of [lat, lng]); empty in point mode -->
-<input type="hidden" name="polygon" id="polygon" value="{{ challenge.polygon or '' }}">
+<input type="hidden" name="polygon" id="polygon" value="{{ (challenge.polygon or '')|e }}">
 
 <div class="geo-point-fields"{% if challenge.polygon %} style="display: none;"{% endif %}>
     <div class="form-group">

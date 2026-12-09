@@ -48,6 +48,17 @@ Players place a marker by clicking the map or using the search box. If typed coo
 python3 -m unittest discover -s tests -v
 ```
 
+The suite covers grading, both decay formulas, and a security pass: coordinate and score bounds, polygon size limits, mass-assignment on update, and submission text that must not be echoed back.
+
+## Security
+
+- The answer point and polygon are not included in the player API.
+- Coordinates, tolerance, and scores are range-checked. `NaN`, `Infinity`, and non-numeric input are rejected.
+- A polygon is stored only after it is rebuilt from numeric vertices. Oversized or malformed polygons are refused, and a bad stored polygon cannot crash an attempt.
+- Create and update only write known challenge columns. `id` and `type` cannot be overwritten from the form.
+- Stored submissions are `lat:<number>,lon:<number>`. The map link is built with `textContent`, not HTML.
+- Hiding the coordinate boxes is a player-interface control. Search and map click still submit a point, and that point is checked the same way.
+
 ## License
 
 GPLv3. See the LICENSE file. Leaflet, Leaflet.draw, OpenStreetMap, and Leaflet Control Geocoder are used as in the original plugin.
