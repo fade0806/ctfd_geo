@@ -1,0 +1,104 @@
+{% extends "admin/challenges/update.html" %}
+
+{% block header %}
+<div class="alert alert-secondary" role="alert">
+    Geographic challenge. Switch between a fixed point value and dynamic scoring without changing the challenge type.
+    Players always have the map and the search box. Typed coordinates are optional.
+</div>
+{% endblock %}
+
+{% block value %}
+
+<div class="form-group">
+    <label>Scoring<br>
+        <small class="form-text text-muted">
+            Static keeps the point value fixed. Dynamic lowers it as the challenge is solved.
+        </small>
+    </label>
+    <div class="form-check">
+        <input class="form-check-input" type="radio" name="scoring_mode" id="scoring-static" value="static" {% if (challenge.scoring_mode or 'static') != 'dynamic' %}checked{% endif %}>
+        <label class="form-check-label" for="scoring-static">Static</label>
+    </div>
+    <div class="form-check">
+        <input class="form-check-input" type="radio" name="scoring_mode" id="scoring-dynamic" value="dynamic" {% if challenge.scoring_mode == 'dynamic' %}checked{% endif %}>
+        <label class="form-check-label" for="scoring-dynamic">Dynamic</label>
+    </div>
+</div>
+
+<div class="geo-static-fields" {% if challenge.scoring_mode == 'dynamic' %}style="display: none;"{% endif %}>
+    <div class="form-group">
+        <label for="value">Value<br>
+            <small class="form-text text-muted">
+                Number of points awarded for finding the location
+            </small>
+        </label>
+        <input type="number" class="form-control" name="value" id="chal-value" value="{{ challenge.value }}" {% if challenge.scoring_mode == 'dynamic' %}disabled{% else %}required{% endif %}>
+    </div>
+</div>
+
+<div class="geo-dynamic-fields" {% if challenge.scoring_mode != 'dynamic' %}style="display: none;"{% endif %}>
+    <div class="form-group">
+        <label>Current Value<br>
+            <small class="form-text text-muted">
+                This is how many points the challenge is worth right now. It is recalculated from the fields below.
+            </small>
+        </label>
+        <input type="number" class="form-control geo-current-value" value="{{ challenge.value }}" disabled>
+    </div>
+
+    <div class="form-group">
+        <label for="initial">Initial Value<br>
+            <small class="form-text text-muted">
+                This is how many points the challenge was worth initially.
+            </small>
+        </label>
+        <input type="number" class="form-control chal-initial" name="initial" value="{{ challenge.initial or 0 }}" {% if challenge.scoring_mode != 'dynamic' %}disabled{% else %}required{% endif %}>
+    </div>
+
+    <div class="form-group">
+        <label for="function">Decay Function<br>
+            <small class="form-text text-muted">
+                <span>How the dynamic value will be calculated based on the Decay value</span>
+                <ul>
+                    <li>Linear: Calculated as <code>Initial - (Decay * SolveCount)</code></li>
+                    <li>Logarithmic: Calculated as <code>(((Minimum - Initial) / (Decay^2)) * (SolveCount^2)) + Initial</code></li>
+                </ul>
+            </small>
+        </label>
+        <select name="function" class="custom-select form-select" {% if challenge.scoring_mode != 'dynamic' %}disabled{% endif %}>
+            <option value="linear" {% if challenge.dynamic_function == "linear" %}selected{% endif %}>Linear</option>
+            <option value="logarithmic" {% if challenge.dynamic_function != "linear" %}selected{% endif %}>Logarithmic</option>
+        </select>
+    </div>
+
+    <div class="form-group">
+        <label for="decay">Decay<br>
+            <small class="form-text text-muted">
+                <span>The decay value is used differently depending on the above Decay Function</span>
+                <ul>
+                    <li>Linear: The amount of points deducted per solve. Equal deduction per solve.</li>
+                    <li>Logarithmic: The amount of solves before the challenge reaches its minimum value. Earlier solves will lose less points. Later solves will lose more points.</li>
+                </ul>
+            </small>
+        </label>
+        <input type="number" class="form-control chal-decay" min="1" name="decay" value="{{ challenge.decay or 0 }}" {% if challenge.scoring_mode != 'dynamic' %}disabled{% else %}required{% endif %}>
+    </div>
+
+    <div class="form-group">
+        <label for="minimum">Minimum Value<br>
+            <small class="form-text text-muted">
+                This is the lowest that the challenge can be worth
+            </small>
+        </label>
+        <input type="number" class="form-control chal-minimum" name="minimum" value="{{ challenge.minimum or 0 }}" {% if challenge.scoring_mode != 'dynamic' %}disabled{% else %}required{% endif %}>
+    </div>
+</div>
+
+{% include "plugins/ctfd_geo/assets/partials/location_update.html" %}
+
+{% endblock %}
+
+{% block function %}{% endblock %}
+{% block initial %}{% endblock %}
+{% block decay %}{% endblock %}
+{% block minimum %}{% endblock %}
